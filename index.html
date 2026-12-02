@@ -231,9 +231,9 @@ window.VILLAGE_CONFIG = window.VILLAGE_CONFIG || {
   function client(){if(sb)return sb;try{if(!window.supabase||!/^https:\/\//.test(C.SUPABASE_URL||'')||!C.SUPABASE_ANON_KEY||/YOUR_/.test(C.SUPABASE_ANON_KEY))return null;sb=window.supabase.createClient(C.SUPABASE_URL,C.SUPABASE_ANON_KEY,{auth:{persistSession:false},realtime:{params:{eventsPerSecond:30}}});return sb}catch(e){return null}}
   const rid=()=>(crypto.randomUUID?crypto.randomUUID():Date.now().toString(36)+Math.random().toString(36).slice(2));
   let myId;try{myId=sessionStorage.getItem('villageId')||rid();sessionStorage.setItem('villageId',myId)}catch(e){myId=rid()}
-  const roomName=('xmas-village-'+((new URLSearchParams(location.search).get('room')||'main').replace(/[^a-zA-Z0-9_-]/g,'').slice(0,32)||'main'));
+  window.__vroom=null;const roomName=('xmas-village-'+((new URLSearchParams(location.search).get('room')||'main').replace(/[^a-zA-Z0-9_-]/g,'').slice(0,32)||'main'));
 
-  function makeRoom(){const s=client();if(!s)return null;
+  function makeRoom(){const s=client();if(!s){window.__vstate='no-config';return null}window.__vroom=roomName;
     const others=new Map();let mine={},cbs=[],errs=[],lastSend=0,pending=null,ch=null;
     const emit=(left)=>{const peers=[{peer:myId,sameTab:true,kind:'viewer',presence:mine}];for(const [id,v] of others)peers.push({peer:id,sameTab:false,kind:'viewer',presence:v.d});for(const f of cbs){try{f({peers,left:(left||[]).map(id=>({peer:id}))})}catch(e){}}};
     let joined=false;const send=()=>{pending=null;if(!joined||!ch)return;lastSend=Date.now();ch.send({type:'broadcast',event:'p',payload:{id:myId,d:mine}}).catch(()=>{})};
@@ -241,7 +241,7 @@ window.VILLAGE_CONFIG = window.VILLAGE_CONFIG || {
     ch.on('broadcast',{event:'p'},({payload})=>{if(!payload||typeof payload.id!=='string'||payload.id===myId||!payload.d||typeof payload.d!=='object')return;others.set(payload.id.slice(0,64),{d:payload.d,t:Date.now()});emit()});
     ch.on('presence',{event:'join'},()=>{setTimeout(send,300)});
     ch.on('presence',{event:'leave'},({key})=>{if(key&&others.has(key)){others.delete(key);emit([key])}});
-    ch.subscribe((st)=>{if(st==='SUBSCRIBED'){joined=true;ch.track({at:Date.now()}).catch(()=>{});send()}else if(st==='CHANNEL_ERROR'||st==='TIMED_OUT'||st==='CLOSED'){joined=false;for(const f of errs)try{f()}catch(e){}}});
+    window.__vstate='connecting';setTimeout(()=>{if(!joined)window.__vstate='timeout'},12000);ch.subscribe((st,err)=>{window.__vstate=st==='SUBSCRIBED'?'online':st.toLowerCase()+(err&&err.message?(': '+String(err.message).slice(0,80)):'');if(st==='SUBSCRIBED'){joined=true;ch.track({at:Date.now()}).catch(()=>{});send()}else if(st==='CHANNEL_ERROR'||st==='TIMED_OUT'||st==='CLOSED'){joined=false;setTimeout(()=>{try{ch.subscribe()}catch(e){}},4000);for(const f of errs)try{f()}catch(e){}}});
     setInterval(()=>{const now=Date.now(),gone=[];for(const [id,v] of others)if(now-v.t>15000){others.delete(id);gone.push(id)}if(gone.length)emit(gone);if(now-lastSend>2500)send()},1000);
     addEventListener('pagehide',()=>{try{ch.untrack();s.removeChannel(ch)}catch(e){}});
     return {
@@ -1145,11 +1145,13 @@ function upsertPeer(p){const pr=clean(p.presence);let pe=peers.get(p.peer);
  if(myPeer&&me.cp===pe.id&&old.cp===myPeer&&pr.cp!==myPeer&&pr.cq!==myPeer){setCouple('');toast(pr.n+'님이 단짝을 해제했어요')}
 }
 function removePeer(id){const pe=peers.get(id);if(pe){disposeAvatar(pe.av);peers.delete(id);if(me.hold===id)me.hold=null;if(entered)toast(pe.pr.n+'님이 마을을 떠났어요')}}
-function setNet(){const n=peers.size;$('net').classList.toggle('on',!!room);$('netTxt').textContent=!room?'혼자 산책 중 · 초대 방법':n?('나 포함 '+(n+1)+'명이 함께 있어요'):'친구를 기다리는 중 · 초대 방법'}
+const BUILD='12/02 13:20';
+function setNet(){const n=peers.size,vs=window.__vstate;$('net').classList.toggle('on',!!room&&(!vs||vs==='online'));$('netTxt').textContent=!room?(vs==='no-config'?'혼자 모드 · 연결 설정 없음':'혼자 산책 중 · 초대 방법'):(vs&&vs!=='online')?(vs==='connecting'?'친구 서버에 연결 중…':'연결이 안 돼요 · 눌러서 확인'):n?('나 포함 '+(n+1)+'명이 함께 있어요'):'친구를 기다리는 중 · 초대 방법'}
+setInterval(()=>{if(window.__vstate!==undefined)setNet()},2000);
 (async()=>{try{if(window.claude&&claude.use)room=await claude.use('room')}catch(e){room=null}
  if(!room){setNet();return}
  room.onPeers(ch=>{for(const p of ch.peers)if(p.sameTab)myPeer=p.peer;for(const p of ch.left)removePeer(p.peer);for(const p of ch.peers){if(p.sameTab||p.kind!=='viewer')continue;upsertPeer(p)}setNet()},()=>{room=null;setNet()});setNet()})();
-$('net').addEventListener('click',()=>openSheet('친구·연인 초대하기','',(p)=>{const d=document.createElement('p');d.className='desc';d.textContent='이 페이지 주소(링크)를 친구에게 그대로 보내세요. 같은 링크로 들어오면 로그인 없이 같은 마을에서 만나요. 우리끼리만 놀고 싶으면 주소 끝에 ?room=우리만의이름 을 붙여서 보내요 (영어·숫자). 손잡기, 커플 댄스, 나룻배, 관람차, 쌈 먹여주기, 셀카를 함께 할 수 있어요.';p.appendChild(d);p.appendChild(btn('알겠어요','big',closeSheet))}));
+$('net').addEventListener('click',()=>openSheet('친구·연인 초대하기','',(p)=>{const d=document.createElement('p');d.className='desc';d.textContent='이 페이지 주소(링크)를 친구에게 그대로 보내세요. 같은 링크로 들어오면 로그인 없이 같은 마을에서 만나요. 우리끼리만 놀고 싶으면 주소 끝에 ?room=우리만의이름 을 붙여서 보내요 (영어·숫자). 손잡기, 커플 댄스, 나룻배, 관람차, 쌈 먹여주기, 셀카를 함께 할 수 있어요.';p.appendChild(d);const st=document.createElement('p');st.className='desc';st.style.cssText='font-size:13px;opacity:.85;background:rgba(255,255,255,.08);padding:8px 10px;border-radius:10px';const vs=window.__vstate;st.textContent='연결 상태: '+(vs===undefined?(room?'연결됨':'혼자 모드'):vs==='online'?'연결됨 ✅':vs==='no-config'?'연결 설정 없음':vs==='connecting'?'연결 중…':'안 됨 ('+vs+')')+' · 방: '+(window.__vroom||'기본')+' · 함께 있는 사람 '+(peers.size+1)+'명 · 버전 '+BUILD;p.appendChild(st);p.appendChild(btn('알겠어요','big',closeSheet))}));
 let lastSent='',sendT=0;
 function sendPresence(dt){sendT+=dt;if(!room||!entered||sendT<.1)return;sendT=0;const R=v=>Math.round(v*100)/100;
  const o={n:me.name,c:me.look.tc%6,lk:lookArr(me.look),x:R(me.x),y:R(me.y),z:R(me.z),r:R(me.rot),p:me.pose,sf:selfie.on?1:0,s:me.seat?me.seat.id:me.mode==='rboat'?'rb'+me.rbSeat:me.mode==='boat'?'boat'+me.boatSeat:me.mode==='folk'?'folk':me.mode==='gg'?'gg':me.mode==='pair'?'pair':'',fw:me.fw,fs:me.fs,ft:me.ft,e:me.e,an:me.an,m:me.m,mt:me.mt,h:me.hold||'',sb:me.sb,lt:me.lt,gr:me.gr,ms:me.ms,gm:me.gm||null,rb:me.mode==='rboat'&&me.rbSeat===0&&me.rb?{u:Math.round(me.rb.u*1e5)/1e5,v:me.rb.v,t:me.rb.t,k:me.rb.k||0}:null,rw:me.mode==='rboat'&&me.rbSeat>0?me.rbw:'',ps:me.ps||null,pl:me.pl,dr:me.dr,pp:me.pp||0,pf:me.pf||null,sn:me.sn||null,dg:me.dg||null,gp:me.mode==='sit'&&me.seat&&me.seat.type==='fire'?me.gp||0:0,ri:me.ri&&Date.now()-me.ri.t<90000?me.ri:null,sk:me.skt||null,cq:me.cq||'',cp:me.cp||'',b:me.mode==='boat'&&me.boatSeat===0?[R(boatS.x),R(boatS.z),Math.round(boatS.r*1000)/1000]:null};
