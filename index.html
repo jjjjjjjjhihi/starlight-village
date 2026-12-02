@@ -131,7 +131,6 @@ body.shoot #hud,body.shoot #calm,body.shoot #log{opacity:0;pointer-events:none}
 .wl li{border-radius:14px;padding:10px 12px;background:rgba(255,255,255,.07);border-left:5px solid var(--c,#d94a3d)}
 .wl li b{display:block;font:15px Jua,sans-serif;font-weight:400;color:var(--gold)}
 .row2{display:flex;gap:10px;margin-top:14px}
-#vchips{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-top:6px}#vchips button{min-height:52px;border-radius:14px;font:15px Jua,sans-serif;background:rgba(255,255,255,.08);border:1.5px solid rgba(255,255,255,.18);color:#fff;line-height:1.25}#vchips button small{display:block;font-size:12px;opacity:.8}#vchips button[aria-pressed=true]{background:rgba(255,143,184,.9);color:#3a0a20;border-color:#ffd0e0}#vchips button:disabled{opacity:.4}
 .row2 button{flex:1;height:52px;border-radius:14px;font:18px Jua,sans-serif}
 .ghost{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.14)}
 .prim{background:var(--gold);color:#2a1a08}
@@ -158,7 +157,6 @@ body.shoot #hud,body.shoot #calm,body.shoot #log{opacity:0;pointer-events:none}
   <label class="f" for="nick">닉네임</label>
   <input id="nick" class="inp" maxlength="10" placeholder="예: 눈송이" autocomplete="off">
   <div id="lookUI"></div>
-  <div id="vpick" hidden><label class="f">들어갈 마을 고르기</label><div id="vchips"></div></div>
   <div class="row2"><button id="rnd" class="ghost">랜덤으로</button><button id="go" class="prim">마을로 들어가기</button></div>
   <p class="fine">이 페이지를 함께 열어 둔 친구는 마을에서 서로 보이고 함께 놀 수 있어요.</p>
  </div>
@@ -221,72 +219,61 @@ body.shoot #hud,body.shoot #calm,body.shoot #log{opacity:0;pointer-events:none}
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/UnrealBloomPass.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
-/* ===== Supabase 연결 설정 (여기 두 줄만 바꾸면 돼요) ===== */
+/* ===== Lovable / Supabase 연결 설정 (여기 두 줄만 바꾸면 돼요) ===== */
 window.VILLAGE_CONFIG = window.VILLAGE_CONFIG || {
   SUPABASE_URL: 'https://tfuchgwpmloorxtqeqlx.supabase.co',        // 예: https://abcdefgh.supabase.co
-  SUPABASE_ANON_KEY: 'sb_publishable_47NZLHXOgHWAuIeP1Ey_IQ_Wm2-ajia' // Supabase 프로젝트의 anon(public) / publishable key
+  SUPABASE_ANON_KEY: 'sb_publishable_47NZLHXOgHWAuIeP1Ey_IQ_Wm2-ajia' // Supabase 프로젝트의 anon(public) key
 };
-/* ===== 같이 놀기 어댑터: 마을(서버) 4개 × 10명, 마을마다 대표 1명이 위치를 모아서 나눠 줘요 ===== */
+/* ===== claude.ai 기능을 Supabase로 대신하는 어댑터 (로그인 없이 같이 놀기) =====
+   한 사람(호스트)이 모두의 위치를 모아 한 번에 나눠 주는 방식이라 메시지 수가 적어요. */
 (function(){
-  const C=window.VILLAGE_CONFIG||{};const ROOMS=4,CAP=10;
+  const C=window.VILLAGE_CONFIG||{};
   let sb=null;
   function client(){if(sb)return sb;try{if(!window.supabase||!/^https:\/\//.test(C.SUPABASE_URL||'')||!C.SUPABASE_ANON_KEY||/YOUR_/.test(C.SUPABASE_ANON_KEY))return null;sb=window.supabase.createClient(C.SUPABASE_URL,C.SUPABASE_ANON_KEY,{auth:{persistSession:false},realtime:{params:{eventsPerSecond:40}}});return sb}catch(e){return null}}
   const rid=()=>(crypto.randomUUID?crypto.randomUUID():Date.now().toString(36)+Math.random().toString(36).slice(2));
   let myId;try{myId=sessionStorage.getItem('villageId')||rid();sessionStorage.setItem('villageId',myId)}catch(e){myId=rid()}
-  const base='xv3-'+((new URLSearchParams(location.search).get('room')||'main').replace(/[^a-zA-Z0-9_-]/g,'').slice(0,32)||'main');
-  const httpSend=(ch,ev,payload)=>{try{const r=ch.httpSend?ch.httpSend(ev,payload):ch.send({type:'broadcast',event:ev,payload});return Promise.resolve(r)}catch(e){return Promise.reject(e)}};
+  window.__vroom=null;const roomName=('xv2-'+((new URLSearchParams(location.search).get('room')||'main').replace(/[^a-zA-Z0-9_-]/g,'').slice(0,32)||'main'));
 
-  // ---- lobby: how many people are in each village (for the picker)
-  const lobbyCounts={};let lobbyCh=null;
-  window.__vrooms={n:ROOMS,cap:CAP,counts:()=>{const now=Date.now(),o=[];for(let k=1;k<=ROOMS;k++){const c=lobbyCounts[k];o.push(c&&now-c.t<15000?c.n:0)}return o},
-    pick:null,watch(on){const s=client();if(!s)return;if(on&&!lobbyCh){lobbyCh=s.channel(base+'-lobby',{config:{broadcast:{self:false}}});lobbyCh.on('broadcast',{event:'n'},({payload})=>{if(payload&&Number.isInteger(payload.k)&&payload.k>=1&&payload.k<=ROOMS&&Number.isInteger(payload.n))lobbyCounts[payload.k]={n:Math.max(0,Math.min(99,payload.n)),t:Date.now()}});lobbyCh.subscribe()}else if(!on&&lobbyCh){try{s.removeChannel(lobbyCh)}catch(e){}lobbyCh=null}}};
-  setTimeout(()=>{if(client())window.__vrooms.watch(true)},300);
-
-  function makeRoom(){const s=client();if(!s){window.__vstate='no-config';return null}
-    const others=new Map();let mine=null,cbs=[];const D=window.__vdiag={up:0,upErr:0,err:'',bundles:0,lastB:0,host:false,hostId:'',rx:0};
+  function makeRoom(){const s=client();if(!s){window.__vstate='no-config';return null}window.__vroom=roomName;
+    const others=new Map();let mine=null,cbs=[],errs=[];const D=window.__vdiag={up:0,upErr:0,err:'',bundles:0,lastB:0,host:false,hostId:''};
     const emit=(left)=>{const peers=[{peer:myId,sameTab:true,kind:'viewer',presence:mine||{}}];for(const [id,v] of others)peers.push({peer:id,sameTab:false,kind:'viewer',presence:v.d});for(const f of cbs){try{f({peers,left:(left||[]).map(id=>({peer:id}))})}catch(e){}}};
-    let R=null; // current village connection
-    function connect(k){const name=base+'-v'+k;window.__vroom=k+'번 마을';
-      const r={k,name,joined:false,hostId:null,hostSeen:0,isHost:false,upCh:null,upSend:null,timer:0,states:new Map(),gone:new Map(),lastUp:0,pend:null,dead:false};
-      r.down=s.channel(name+'-down',{config:{broadcast:{self:false}}});
-      r.down.on('broadcast',{event:'b'},({payload})=>{if(r.dead||!payload||typeof payload.h!=='string'||!payload.s||typeof payload.s!=='object')return;const h=payload.h.slice(0,64);
-        if(r.isHost&&h<myId)stepDown(r);
-        if(r.hostId&&r.hostId!==h&&Date.now()-r.hostSeen<3000&&h>r.hostId)return;
-        r.hostId=h;r.hostSeen=Date.now();const now=Date.now();D.bundles++;D.lastB=now;D.hostId=h.slice(0,4);
-        for(const id in payload.s){if(id===myId)continue;const d=payload.s[id];if(!d||typeof d!=='object')continue;others.set(id.slice(0,64),{d,t:now})}
-        if(Object.keys(payload.s).length){const miss=[];for(const [id,v] of others)if(!(id in payload.s)&&now-v.t>4000){others.delete(id);miss.push(id)}if(miss.length)emit(miss)}else r.hostSeen=0;
-        const left=[];if(Array.isArray(payload.g))for(const id of payload.g){if(typeof id==='string'&&others.has(id)){others.delete(id);left.push(id)}}
-        emit(left)});
-      window.__vstate='connecting';setTimeout(()=>{if(!r.joined&&!r.dead)window.__vstate='timeout'},12000);
-      r.down.subscribe((st,err)=>{if(r.dead)return;window.__vstate=st==='SUBSCRIBED'?'online':st.toLowerCase()+(err&&err.message?(': '+String(err.message).slice(0,80)):'');if(st==='SUBSCRIBED')r.joined=true;else if(st==='CHANNEL_ERROR'||st==='TIMED_OUT'||st==='CLOSED'){r.joined=false;setTimeout(()=>{if(!r.dead)try{r.down.subscribe()}catch(e){}},4000)}});
-      r.iv=setInterval(()=>{if(r.dead)return;const now=Date.now();
-        if(!r.isHost&&r.joined&&now-r.hostSeen>(r.hostSeen?3500:2500+((parseInt(myId.slice(0,4),16)||0)%1500))){let smallest=myId;for(const [id,v] of others)if(now-v.t<20000&&id<smallest)smallest=id;if(smallest===myId||now-r.hostSeen>9000)becomeHost(r)}
-        const gone=[];for(const [id,v] of others)if(now-v.t>15000){others.delete(id);gone.push(id)}if(gone.length)emit(gone);
-        if(mine&&now-r.lastUp>4000)sendUp(r)},700);
-      return r}
-    function sendUp(r){r.pend=null;if(!mine||r.dead)return;r.lastUp=Date.now();if(r.isHost){r.states.set(myId,{d:mine,t:Date.now()});return}
-      if(!r.upSend)r.upSend=s.channel(r.name+'-up',{config:{broadcast:{self:false}}});D.up++;
-      httpSend(r.upSend,'u',{id:myId,d:mine}).then(v=>{if(v===false||v==='error'||v==='timed out'||(v&&v.success===false)){D.upErr++;D.err=String((v&&(v.error||v.status))||v).slice(0,60)}}).catch(e=>{D.upErr++;D.err=String(e&&e.message||e).slice(0,60)})}
-    function becomeHost(r){if(r.isHost||r.dead)return;r.isHost=true;D.host=true;D.hostId=myId.slice(0,4);r.hostId=myId;r.hostSeen=Date.now();r.states.clear();for(const [id,v] of others)r.states.set(id,{d:v.d,t:v.t-8000});if(mine)r.states.set(myId,{d:mine,t:Date.now()});
-      r.upCh=s.channel(r.name+'-up',{config:{broadcast:{self:false}}});r.upCh.on('broadcast',{event:'u'},({payload})=>{D.rx++;if(!payload||typeof payload.id!=='string')return;const id=payload.id.slice(0,64);if(payload.bye){r.states.delete(id);r.gone.set(id,Date.now());return}if(!payload.d||typeof payload.d!=='object')return;r.states.set(id,{d:payload.d,t:Date.now()});r.gone.delete(id)});r.upCh.subscribe();
-      let lobbyT=0;const lob=s.channel(base+'-lobby',{config:{broadcast:{self:false}}});
-      const tick=()=>{if(!r.isHost||r.dead)return;const now=Date.now(),out={};for(const [id,v] of r.states){if(now-v.t>20000){r.states.delete(id);continue}out[id]=v.d}if(mine)out[myId]=mine;
-        const g=[];for(const [id,t] of r.gone){if(now-t>8000)r.gone.delete(id);else g.push(id)}
-        if(r.joined)r.down.send({type:'broadcast',event:'b',payload:{h:myId,s:out,g}}).catch(()=>{});
-        const lf=[];for(const [id] of others)if(!(id in out)){others.delete(id);lf.push(id)}for(const id in out)if(id!==myId)others.set(id,{d:out[id],t:now});emit(lf);
-        if(now-lobbyT>5000){lobbyT=now;httpSend(lob,'n',{k:r.k,n:Object.keys(out).length}).catch(()=>{})}
-        r.timer=setTimeout(tick,1000)};
+    // --- down: everyone listens to the host's bundle
+    let joined=false,hostId=null,hostSeen=0;
+    const down=s.channel(roomName+'-down',{config:{broadcast:{self:false}}});
+    down.on('broadcast',{event:'b'},({payload})=>{if(!payload||typeof payload.h!=='string'||!payload.s||typeof payload.s!=='object')return;const h=payload.h.slice(0,64);
+      if(isHost&&h<myId){stepDown()}
+      if(hostId&&hostId!==h&&Date.now()-hostSeen<3000&&h>hostId)return; // keep the smallest live host
+      hostId=h;hostSeen=Date.now();const now=Date.now();D.bundles++;D.lastB=now;D.hostId=h.slice(0,4);
+      for(const id in payload.s){if(id===myId)continue;const d=payload.s[id];if(!d||typeof d!=='object')continue;others.set(id.slice(0,64),{d,t:now})}
+      if(Object.keys(payload.s).length){const miss=[];for(const [id,v] of others)if(!(id in payload.s)&&now-v.t>4000){others.delete(id);miss.push(id)}if(miss.length)emit(miss)}else hostSeen=0;
+      const left=[];if(Array.isArray(payload.g))for(const id of payload.g){if(typeof id==='string'&&others.has(id)){others.delete(id);left.push(id)}}
+      emit(left)});
+    window.__vstate='connecting';setTimeout(()=>{if(!joined)window.__vstate='timeout'},12000);
+    down.subscribe((st,err)=>{window.__vstate=st==='SUBSCRIBED'?'online':st.toLowerCase()+(err&&err.message?(': '+String(err.message).slice(0,80)):'');if(st==='SUBSCRIBED'){joined=true}else if(st==='CHANNEL_ERROR'||st==='TIMED_OUT'||st==='CLOSED'){joined=false;setTimeout(()=>{try{down.subscribe()}catch(e){}},4000)}});
+    // --- up: my state goes only to the host (sent without joining, so I don't receive others' uploads)
+    let upSend=null;
+    let lastUp=0,pend=null,lastJ='';
+    const sendUp=()=>{pend=null;if(!mine)return;lastUp=Date.now();lastJ=JSON.stringify(mine);if(isHost){states.set(myId,{d:mine,t:Date.now()});return}
+      if(!upSend)upSend=s.channel(roomName+'-up',{config:{broadcast:{self:false}}});const msg={type:'broadcast',event:'u',payload:{id:myId,d:mine}};D.up++;try{const r=upSend.httpSend?upSend.httpSend('u',msg.payload):upSend.send(msg);Promise.resolve(r).then(v=>{if(v===false||v==='error'||v==='timed out'||(v&&v.success===false)){D.upErr++;D.err=String((v&&(v.error||v.status))||v).slice(0,60)}}).catch(e=>{D.upErr++;D.err=String(e&&e.message||e).slice(0,60)})}catch(e){D.upErr++;D.err=String(e&&e.message||e).slice(0,60)}};
+    // --- host role
+    let isHost=false,upCh=null,hostTimer=0;const states=new Map(),gone=new Map();
+    function becomeHost(){if(isHost)return;isHost=true;D.host=true;D.hostId=myId.slice(0,4);hostId=myId;hostSeen=Date.now();states.clear();for(const [id,v] of others)states.set(id,{d:v.d,t:v.t-8000});if(mine)states.set(myId,{d:mine,t:Date.now()});
+      upCh=s.channel(roomName+'-up',{config:{broadcast:{self:false}}});upCh.on('broadcast',{event:'u'},({payload})=>{D.rx=(D.rx||0)+1;if(!payload||typeof payload.id!=='string')return;const id=payload.id.slice(0,64);if(payload.bye){states.delete(id);gone.set(id,Date.now());return}if(!payload.d||typeof payload.d!=='object')return;states.set(id,{d:payload.d,t:Date.now()});gone.delete(id)});upCh.subscribe();
+      const tick=()=>{if(!isHost)return;const now=Date.now(),out={};for(const [id,v] of states){if(now-v.t>20000){states.delete(id);continue}out[id]=v.d}if(mine)out[myId]=mine;
+        const g=[];for(const [id,t] of gone){if(now-t>8000)gone.delete(id);else g.push(id)}if(joined)down.send({type:'broadcast',event:'b',payload:{h:myId,s:out,g}}).catch(()=>{});
+        const lf=[];for(const [id] of others)if(!(id in out)){others.delete(id);lf.push(id)}for(const id in out)if(id!==myId)others.set(id,{d:out[id],t:now});emit(lf);hostTimer=setTimeout(tick,states.size>15?850:650)};
       tick()}
-    function stepDown(r){if(!r.isHost)return;r.isHost=false;D.host=false;clearTimeout(r.timer);try{s.removeChannel(r.upCh)}catch(e){}r.upCh=null;r.upSend=null}
-    function disconnect(r,bye){if(!r)return;try{if(bye){if(r.isHost&&r.joined)r.down.send({type:'broadcast',event:'b',payload:{h:myId,s:{},g:[myId]}}).catch(()=>{});else{if(!r.upSend)r.upSend=s.channel(r.name+'-up',{config:{broadcast:{self:false}}});httpSend(r.upSend,'u',{id:myId,bye:1}).catch(()=>{})}}}catch(e){}
-      stepDown(r);r.dead=true;clearInterval(r.iv);clearTimeout(r.pend);try{s.removeChannel(r.down)}catch(e){}}
-    function ensure(){const k=window.__vrooms.pick||1;if(R&&R.k===k)return R;if(R){disconnect(R,true);const all=[...others.keys()];others.clear();emit(all)}R=connect(k);return R}
-    window.__vrooms.switchTo=(k)=>{window.__vrooms.pick=k;if(R)ensure()};
-    addEventListener('pagehide',()=>{disconnect(R,true)});
-    document.addEventListener('visibilitychange',()=>{if(document.hidden&&R&&R.isHost)stepDown(R)});
+    function stepDown(){if(!isHost)return;isHost=false;D.host=false;clearTimeout(hostTimer);try{s.removeChannel(upCh)}catch(e){}upCh=null;upSend=null}
+    // elect: if no host bundle for a while, the smallest-id candidate takes over
+    setInterval(()=>{const now=Date.now();
+      if(!isHost&&joined&&now-hostSeen>(hostSeen?3500:2500+((parseInt(myId.slice(0,4),16)||0)%1500))){let smallest=myId;for(const [id,v] of others)if(now-v.t<20000&&id<smallest)smallest=id;if(smallest===myId||now-hostSeen>9000)becomeHost()}
+      const gone=[];for(const [id,v] of others)if(now-v.t>15000){others.delete(id);gone.push(id)}if(gone.length)emit(gone);
+      if(mine&&now-lastUp>4000)sendUp()},700);
+    addEventListener('pagehide',()=>{try{if(isHost&&joined){down.send({type:'broadcast',event:'b',payload:{h:myId,s:{},g:[myId]}}).catch(()=>{})}if(!isHost){if(!upSend)upSend=s.channel(roomName+'-up',{config:{broadcast:{self:false}}});(upSend.httpSend?upSend.httpSend('u',{id:myId,bye:1}):upSend.send({type:'broadcast',event:'u',payload:{id:myId,bye:1}})).catch(()=>{})}stepDown();s.removeChannel(down)}catch(e){}});
+    document.addEventListener('visibilitychange',()=>{if(document.hidden&&isHost)stepDown()});
     return {
-      presence(o){mine=o||{};const r=ensure();if(r.isHost){r.states.set(myId,{d:mine,t:Date.now()});return Promise.resolve()}const gap=1200-(Date.now()-r.lastUp);if(gap<=0)sendUp(r);else if(!r.pend)r.pend=setTimeout(()=>sendUp(r),gap);return Promise.resolve()},
-      onPeers(fn){cbs.push(fn);setTimeout(()=>emit(),0);return ()=>{cbs=cbs.filter(f=>f!==fn)}}
+      presence(o){mine=o||{};if(isHost){states.set(myId,{d:mine,t:Date.now()});return Promise.resolve()}const gap=1000-(Date.now()-lastUp);if(gap<=0)sendUp();else if(!pend)pend=setTimeout(sendUp,gap);return Promise.resolve()},
+      onPeers(fn,onErr){cbs.push(fn);if(onErr)errs.push(onErr);setTimeout(()=>emit(),0);return ()=>{cbs=cbs.filter(f=>f!==fn)}}
     }}
 
   function makeDb(){const s=client();if(!s)return null;
@@ -1185,17 +1172,13 @@ function upsertPeer(p){const pr=clean(p.presence);let pe=peers.get(p.peer);
  if(myPeer&&me.cp===pe.id&&old.cp===myPeer&&pr.cp!==myPeer&&pr.cq!==myPeer){setCouple('');toast(pr.n+'님이 단짝을 해제했어요')}
 }
 function removePeer(id){const pe=peers.get(id);if(pe){disposeAvatar(pe.av);peers.delete(id);if(me.hold===id)me.hold=null;if(entered)toast(pe.pr.n+'님이 마을을 떠났어요')}}
-const BUILD='12/02 14:30';
-function renderVPick(){const V=window.__vrooms;if(!V){$('vpick').hidden=true;return}$('vpick').hidden=false;const cnt=V.counts(),box=$('vchips');
- if(!V.pick){let k=cnt.findIndex(n=>n<V.cap);V.pick=(k<0?0:k)+1}
- box.textContent='';cnt.forEach((n,i)=>{const k=i+1,full=n>=V.cap,b=document.createElement('button');b.type='button';b.disabled=full&&V.pick!==k;b.setAttribute('aria-pressed',V.pick===k?'true':'false');b.textContent=k+'번 마을';const sm=document.createElement('small');sm.textContent=full?'꽉 찼어요 ('+n+'/'+V.cap+')':(n+'/'+V.cap+'명');b.appendChild(sm);b.addEventListener('click',()=>{V.pick=k;renderVPick()});box.appendChild(b)})}
-setTimeout(renderVPick,600);setInterval(()=>{if(!entered)renderVPick()},2500);
-function setNet(){const n=peers.size,vs=window.__vstate;$('net').classList.toggle('on',!!room&&(!vs||vs==='online'));$('netTxt').textContent=!room?(vs==='no-config'?'혼자 모드 · 연결 설정 없음':'혼자 산책 중 · 초대 방법'):(vs&&vs!=='online')?(vs==='connecting'?'친구 서버에 연결 중…':'연결이 안 돼요 · 눌러서 확인'):(window.__vroom?window.__vroom+' · ':'')+(n?('나 포함 '+(n+1)+'명'):'친구를 기다리는 중')}
+const BUILD='12/02 14:10';
+function setNet(){const n=peers.size,vs=window.__vstate;$('net').classList.toggle('on',!!room&&(!vs||vs==='online'));$('netTxt').textContent=!room?(vs==='no-config'?'혼자 모드 · 연결 설정 없음':'혼자 산책 중 · 초대 방법'):(vs&&vs!=='online')?(vs==='connecting'?'친구 서버에 연결 중…':'연결이 안 돼요 · 눌러서 확인'):n?('나 포함 '+(n+1)+'명이 함께 있어요'):'친구를 기다리는 중 · 초대 방법'}
 setInterval(()=>{if(window.__vstate!==undefined)setNet()},2000);
 (async()=>{try{if(window.claude&&claude.use)room=await claude.use('room')}catch(e){room=null}
  if(!room){setNet();return}
  room.onPeers(ch=>{for(const p of ch.peers)if(p.sameTab)myPeer=p.peer;for(const p of ch.left)removePeer(p.peer);for(const p of ch.peers){if(p.sameTab||p.kind!=='viewer')continue;upsertPeer(p)}setNet()},()=>{room=null;setNet()});setNet()})();
-$('net').addEventListener('click',()=>openSheet('친구·연인 초대하기','',(p)=>{const d=document.createElement('p');d.className='desc';d.textContent='이 페이지 주소(링크)를 친구에게 그대로 보내세요. 같은 링크로 들어오면 로그인 없이 같은 마을에서 만나요. 우리끼리만 놀고 싶으면 주소 끝에 ?room=우리만의이름 을 붙여서 보내요 (영어·숫자). 손잡기, 커플 댄스, 나룻배, 관람차, 쌈 먹여주기, 셀카를 함께 할 수 있어요.';p.appendChild(d);const st=document.createElement('p');st.className='desc';st.style.cssText='font-size:13px;opacity:.85;background:rgba(255,255,255,.08);padding:8px 10px;border-radius:10px';const vs=window.__vstate;st.textContent='연결 상태: '+(vs===undefined?(room?'연결됨':'혼자 모드'):vs==='online'?'연결됨 ✅':vs==='no-config'?'연결 설정 없음':vs==='connecting'?'연결 중…':'안 됨 ('+vs+')')+' · 방: '+(window.__vroom||'기본')+' · 함께 있는 사람 '+(peers.size+1)+'명 · 버전 '+BUILD;const dg=window.__vdiag;if(dg)st.textContent+='\n[진단] '+(dg.host?'대표':'참가')+' · 대표 '+dg.hostId+' · 묶음 '+dg.bundles+'개(마지막 '+(dg.lastB?Math.round((Date.now()-dg.lastB)/1000)+'초 전':'없음')+') · 보냄 '+dg.up+' · 실패 '+dg.upErr+(dg.err?(' ('+dg.err+')'):'')+(dg.host?' · 받음 '+(dg.rx||0):'');st.style.whiteSpace='pre-line';p.appendChild(st);if(window.__vrooms&&window.__vrooms.switchTo){const V=window.__vrooms;const lb=document.createElement('p');lb.className='desc';lb.textContent='다른 마을로 이동하기 (지금: '+(V.pick||1)+'번 마을)';p.appendChild(lb);const g=document.createElement('div');g.id='vchips';for(let k=1;k<=V.n;k++){const b=document.createElement('button');b.type='button';b.textContent=k+'번 마을';b.setAttribute('aria-pressed',(V.pick||1)===k?'true':'false');b.addEventListener('click',()=>{if((V.pick||1)===k){closeSheet();return}closeSheet();V.switchTo(k);toast(k+'번 마을로 이동했어요',2200)});g.appendChild(b)}p.appendChild(g)}p.appendChild(btn('알겠어요','big',closeSheet))}));
+$('net').addEventListener('click',()=>openSheet('친구·연인 초대하기','',(p)=>{const d=document.createElement('p');d.className='desc';d.textContent='이 페이지 주소(링크)를 친구에게 그대로 보내세요. 같은 링크로 들어오면 로그인 없이 같은 마을에서 만나요. 우리끼리만 놀고 싶으면 주소 끝에 ?room=우리만의이름 을 붙여서 보내요 (영어·숫자). 손잡기, 커플 댄스, 나룻배, 관람차, 쌈 먹여주기, 셀카를 함께 할 수 있어요.';p.appendChild(d);const st=document.createElement('p');st.className='desc';st.style.cssText='font-size:13px;opacity:.85;background:rgba(255,255,255,.08);padding:8px 10px;border-radius:10px';const vs=window.__vstate;st.textContent='연결 상태: '+(vs===undefined?(room?'연결됨':'혼자 모드'):vs==='online'?'연결됨 ✅':vs==='no-config'?'연결 설정 없음':vs==='connecting'?'연결 중…':'안 됨 ('+vs+')')+' · 방: '+(window.__vroom||'기본')+' · 함께 있는 사람 '+(peers.size+1)+'명 · 버전 '+BUILD;const dg=window.__vdiag;if(dg)st.textContent+='\n[진단] '+(dg.host?'대표':'참가')+' · 대표 '+dg.hostId+' · 묶음 '+dg.bundles+'개(마지막 '+(dg.lastB?Math.round((Date.now()-dg.lastB)/1000)+'초 전':'없음')+') · 보냄 '+dg.up+' · 실패 '+dg.upErr+(dg.err?(' ('+dg.err+')'):'')+(dg.host?' · 받음 '+(dg.rx||0):'');st.style.whiteSpace='pre-line';p.appendChild(st);p.appendChild(btn('알겠어요','big',closeSheet))}));
 let lastSent='',sendT=0;
 function sendPresence(dt){sendT+=dt;if(!room||!entered||sendT<.1)return;sendT=0;const R=v=>Math.round(v*100)/100;
  const o={n:me.name,c:me.look.tc%6,lk:lookArr(me.look),x:R(me.x),y:R(me.y),z:R(me.z),r:R(me.rot),p:me.pose,sf:selfie.on?1:0,s:me.seat?me.seat.id:me.mode==='rboat'?'rb'+me.rbSeat:me.mode==='boat'?'boat'+me.boatSeat:me.mode==='folk'?'folk':me.mode==='gg'?'gg':me.mode==='pair'?'pair':'',fw:me.fw,fs:me.fs,ft:me.ft,e:me.e,an:me.an,m:me.m,mt:me.mt,h:me.hold||'',sb:me.sb,lt:me.lt,gr:me.gr,ms:me.ms,gm:me.gm||null,rb:me.mode==='rboat'&&me.rbSeat===0&&me.rb?{u:Math.round(me.rb.u*1e5)/1e5,v:me.rb.v,t:me.rb.t,k:me.rb.k||0}:null,rw:me.mode==='rboat'&&me.rbSeat>0?me.rbw:'',ps:me.ps||null,pl:me.pl,dr:me.dr,pp:me.pp||0,pf:me.pf||null,sn:me.sn||null,dg:me.dg||null,gp:me.mode==='sit'&&me.seat&&me.seat.type==='fire'?me.gp||0:0,ri:me.ri&&Date.now()-me.ri.t<90000?me.ri:null,sk:me.skt||null,cq:me.cq||'',cp:me.cp||'',b:me.mode==='boat'&&me.boatSeat===0?[R(boatS.x),R(boatS.z),Math.round(boatS.r*1000)/1000]:null};
@@ -1924,7 +1907,7 @@ const onLook=()=>{rebuildMe();playAnim(me.av,'wave');saveLook()};
 buildLookUI($('lookUI'),onLook);
 $('rnd').addEventListener('click',()=>{me.look=randLook();buildLookUI($('lookUI'),onLook);onLook()});
 $('bLook').addEventListener('click',()=>{lookEdit=true;lookYaw=0;sheet.classList.add('look');openSheet('내 캐릭터 꾸미기','위쪽 화면을 드래그하면 캐릭터가 돌아가요.',(p)=>{const box=document.createElement('div');p.appendChild(box);buildLookUI(box,onLook);p.appendChild(Object.assign(btn('완료','big',closeSheet),{style:'margin-top:10px'}))})});
-const enter=()=>{if(window.__vrooms){setTimeout(()=>{window.__vrooms.watch(false)},1500);setTimeout(()=>{if(peers.size>=window.__vrooms.cap)toast((window.__vrooms.pick||1)+'번 마을이 꽉 찼어요. 위쪽 친구 표시를 눌러 다른 마을로 이동해요',4200)},6000)}me.name=(cleanTxt($('nick').value,10)||'눈송이'+Math.floor(rand(10,99)));saveLook();entered=true;me.x=rand(-3.5,3.5);me.z=rand(11,14.5);me.rot=Math.PI;me.y=groundY(me.x,me.z);rebuildMe();cam.yaw=0;cam.pitch=.38;cam.dist=7;
+const enter=()=>{me.name=(cleanTxt($('nick').value,10)||'눈송이'+Math.floor(rand(10,99)));saveLook();entered=true;me.x=rand(-3.5,3.5);me.z=rand(11,14.5);me.rot=Math.PI;me.y=groundY(me.x,me.z);rebuildMe();cam.yaw=0;cam.pitch=.38;cam.dist=7;
  $('intro').hidden=true;$('hud').hidden=false;ensureAudio();if(sfxOn)[523,659,784,1046].forEach((f,i)=>bell(f,i*.14,.07));if(bgmOn)setTimeout(bgmStart,900);
  toast('메리 크리스마스, '+me.name+'님!');setTimeout(()=>toast('앞에 있는 원에서 포크댄스, 트리에 소원 걸기, 회전목마도 타 보세요',3800),1400);setNet()};
 $('go').addEventListener('click',enter);$('nick').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing)enter()});
