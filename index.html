@@ -234,12 +234,12 @@ window.VILLAGE_CONFIG = window.VILLAGE_CONFIG || {
   function makeRoom(){const s=client();if(!s)return null;
     const others=new Map();let mine={},cbs=[],errs=[],lastSend=0,pending=null,ch=null;
     const emit=(left)=>{const peers=[{peer:myId,sameTab:true,kind:'viewer',presence:mine}];for(const [id,v] of others)peers.push({peer:id,sameTab:false,kind:'viewer',presence:v.d});for(const f of cbs){try{f({peers,left:(left||[]).map(id=>({peer:id}))})}catch(e){}}};
-    const send=()=>{pending=null;lastSend=Date.now();if(ch)ch.send({type:'broadcast',event:'p',payload:{id:myId,d:mine}}).catch(()=>{})};
+    let joined=false;const send=()=>{pending=null;if(!joined||!ch)return;lastSend=Date.now();ch.send({type:'broadcast',event:'p',payload:{id:myId,d:mine}}).catch(()=>{})};
     ch=s.channel(roomName,{config:{broadcast:{self:false},presence:{key:myId}}});
     ch.on('broadcast',{event:'p'},({payload})=>{if(!payload||typeof payload.id!=='string'||payload.id===myId||!payload.d||typeof payload.d!=='object')return;others.set(payload.id.slice(0,64),{d:payload.d,t:Date.now()});emit()});
     ch.on('presence',{event:'join'},()=>{setTimeout(send,300)});
     ch.on('presence',{event:'leave'},({key})=>{if(key&&others.has(key)){others.delete(key);emit([key])}});
-    ch.subscribe((st)=>{if(st==='SUBSCRIBED'){ch.track({at:Date.now()}).catch(()=>{});send()}else if(st==='CHANNEL_ERROR'||st==='TIMED_OUT'){for(const f of errs)try{f()}catch(e){}}});
+    ch.subscribe((st)=>{if(st==='SUBSCRIBED'){joined=true;ch.track({at:Date.now()}).catch(()=>{});send()}else if(st==='CHANNEL_ERROR'||st==='TIMED_OUT'||st==='CLOSED'){joined=false;for(const f of errs)try{f()}catch(e){}}});
     setInterval(()=>{const now=Date.now(),gone=[];for(const [id,v] of others)if(now-v.t>15000){others.delete(id);gone.push(id)}if(gone.length)emit(gone);if(now-lastSend>2500)send()},1000);
     addEventListener('pagehide',()=>{try{ch.untrack();s.removeChannel(ch)}catch(e){}});
     return {
@@ -272,7 +272,7 @@ const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const lerp=(a,b,t)=>a+(b-a)*t;
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 const angLerp=(a,b,t)=>{const d=((b-a+Math.PI)%TAU+TAU)%TAU-Math.PI;return a+d*t};
-const cleanTxt=(s,n)=>String(s).replace(/[\u0000-\u001f\u007f​-‏‪-‮⁠-⁯﻿]/g,'').slice(0,n).trim();
+const cleanTxt=(s,n)=>String(s).replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g,'').slice(0,n).trim();
 document.addEventListener('gesturestart',e=>e.preventDefault());
 
 if(!window.THREE){$('loading').textContent='3D 엔진을 불러오지 못했어요. 새로고침해 주세요.'}
