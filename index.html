@@ -224,28 +224,55 @@ window.VILLAGE_CONFIG = window.VILLAGE_CONFIG || {
   SUPABASE_URL: 'https://tfuchgwpmloorxtqeqlx.supabase.co',        // 예: https://abcdefgh.supabase.co
   SUPABASE_ANON_KEY: 'sb_publishable_47NZLHXOgHWAuIeP1Ey_IQ_Wm2-ajia' // Supabase 프로젝트의 anon(public) key
 };
-/* ===== claude.ai 기능을 Supabase로 대신하는 어댑터 (로그인 없이 같이 놀기) ===== */
+/* ===== claude.ai 기능을 Supabase로 대신하는 어댑터 (로그인 없이 같이 놀기) =====
+   한 사람(호스트)이 모두의 위치를 모아 한 번에 나눠 주는 방식이라 메시지 수가 적어요. */
 (function(){
   const C=window.VILLAGE_CONFIG||{};
   let sb=null;
-  function client(){if(sb)return sb;try{if(!window.supabase||!/^https:\/\//.test(C.SUPABASE_URL||'')||!C.SUPABASE_ANON_KEY||/YOUR_/.test(C.SUPABASE_ANON_KEY))return null;sb=window.supabase.createClient(C.SUPABASE_URL,C.SUPABASE_ANON_KEY,{auth:{persistSession:false},realtime:{params:{eventsPerSecond:30}}});return sb}catch(e){return null}}
+  function client(){if(sb)return sb;try{if(!window.supabase||!/^https:\/\//.test(C.SUPABASE_URL||'')||!C.SUPABASE_ANON_KEY||/YOUR_/.test(C.SUPABASE_ANON_KEY))return null;sb=window.supabase.createClient(C.SUPABASE_URL,C.SUPABASE_ANON_KEY,{auth:{persistSession:false},realtime:{params:{eventsPerSecond:40}}});return sb}catch(e){return null}}
   const rid=()=>(crypto.randomUUID?crypto.randomUUID():Date.now().toString(36)+Math.random().toString(36).slice(2));
   let myId;try{myId=sessionStorage.getItem('villageId')||rid();sessionStorage.setItem('villageId',myId)}catch(e){myId=rid()}
-  window.__vroom=null;const roomName=('xmas-village-'+((new URLSearchParams(location.search).get('room')||'main').replace(/[^a-zA-Z0-9_-]/g,'').slice(0,32)||'main'));
+  window.__vroom=null;const roomName=('xv2-'+((new URLSearchParams(location.search).get('room')||'main').replace(/[^a-zA-Z0-9_-]/g,'').slice(0,32)||'main'));
 
   function makeRoom(){const s=client();if(!s){window.__vstate='no-config';return null}window.__vroom=roomName;
-    const others=new Map();let mine={},cbs=[],errs=[],lastSend=0,pending=null,ch=null;
-    const emit=(left)=>{const peers=[{peer:myId,sameTab:true,kind:'viewer',presence:mine}];for(const [id,v] of others)peers.push({peer:id,sameTab:false,kind:'viewer',presence:v.d});for(const f of cbs){try{f({peers,left:(left||[]).map(id=>({peer:id}))})}catch(e){}}};
-    let joined=false;const send=()=>{pending=null;if(!joined||!ch)return;lastSend=Date.now();ch.send({type:'broadcast',event:'p',payload:{id:myId,d:mine}}).catch(()=>{})};
-    ch=s.channel(roomName,{config:{broadcast:{self:false},presence:{key:myId}}});
-    ch.on('broadcast',{event:'p'},({payload})=>{if(!payload||typeof payload.id!=='string'||payload.id===myId||!payload.d||typeof payload.d!=='object')return;others.set(payload.id.slice(0,64),{d:payload.d,t:Date.now()});emit()});
-    ch.on('presence',{event:'join'},()=>{setTimeout(send,300)});
-    ch.on('presence',{event:'leave'},({key})=>{if(key&&others.has(key)){others.delete(key);emit([key])}});
-    window.__vstate='connecting';setTimeout(()=>{if(!joined)window.__vstate='timeout'},12000);ch.subscribe((st,err)=>{window.__vstate=st==='SUBSCRIBED'?'online':st.toLowerCase()+(err&&err.message?(': '+String(err.message).slice(0,80)):'');if(st==='SUBSCRIBED'){joined=true;ch.track({at:Date.now()}).catch(()=>{});send()}else if(st==='CHANNEL_ERROR'||st==='TIMED_OUT'||st==='CLOSED'){joined=false;setTimeout(()=>{try{ch.subscribe()}catch(e){}},4000);for(const f of errs)try{f()}catch(e){}}});
-    setInterval(()=>{const now=Date.now(),gone=[];for(const [id,v] of others)if(now-v.t>15000){others.delete(id);gone.push(id)}if(gone.length)emit(gone);if(now-lastSend>2500)send()},1000);
-    addEventListener('pagehide',()=>{try{ch.untrack();s.removeChannel(ch)}catch(e){}});
+    const others=new Map();let mine=null,cbs=[],errs=[];
+    const emit=(left)=>{const peers=[{peer:myId,sameTab:true,kind:'viewer',presence:mine||{}}];for(const [id,v] of others)peers.push({peer:id,sameTab:false,kind:'viewer',presence:v.d});for(const f of cbs){try{f({peers,left:(left||[]).map(id=>({peer:id}))})}catch(e){}}};
+    // --- down: everyone listens to the host's bundle
+    let joined=false,hostId=null,hostSeen=0;
+    const down=s.channel(roomName+'-down',{config:{broadcast:{self:false}}});
+    down.on('broadcast',{event:'b'},({payload})=>{if(!payload||typeof payload.h!=='string'||!payload.s||typeof payload.s!=='object')return;const h=payload.h.slice(0,64);
+      if(isHost&&h<myId){stepDown()}
+      if(hostId&&hostId!==h&&Date.now()-hostSeen<3000&&h>hostId)return; // keep the smallest live host
+      hostId=h;hostSeen=Date.now();const now=Date.now();
+      for(const id in payload.s){if(id===myId)continue;const d=payload.s[id];if(!d||typeof d!=='object')continue;others.set(id.slice(0,64),{d,t:now})}
+      if(Object.keys(payload.s).length){const miss=[];for(const [id,v] of others)if(!(id in payload.s)&&now-v.t>4000){others.delete(id);miss.push(id)}if(miss.length)emit(miss)}else hostSeen=0;
+      const left=[];if(Array.isArray(payload.g))for(const id of payload.g){if(typeof id==='string'&&others.has(id)){others.delete(id);left.push(id)}}
+      emit(left)});
+    window.__vstate='connecting';setTimeout(()=>{if(!joined)window.__vstate='timeout'},12000);
+    down.subscribe((st,err)=>{window.__vstate=st==='SUBSCRIBED'?'online':st.toLowerCase()+(err&&err.message?(': '+String(err.message).slice(0,80)):'');if(st==='SUBSCRIBED'){joined=true}else if(st==='CHANNEL_ERROR'||st==='TIMED_OUT'||st==='CLOSED'){joined=false;setTimeout(()=>{try{down.subscribe()}catch(e){}},4000)}});
+    // --- up: my state goes only to the host (sent without joining, so I don't receive others' uploads)
+    let upSend=null;
+    let lastUp=0,pend=null,lastJ='';
+    const sendUp=()=>{pend=null;if(!mine)return;lastUp=Date.now();lastJ=JSON.stringify(mine);if(isHost){states.set(myId,{d:mine,t:Date.now()});return}
+      if(!upSend)upSend=s.channel(roomName+'-up',{config:{broadcast:{self:false}}});const msg={type:'broadcast',event:'u',payload:{id:myId,d:mine}};try{(upSend.httpSend?upSend.httpSend('u',msg.payload):upSend.send(msg)).catch(()=>{})}catch(e){}};
+    // --- host role
+    let isHost=false,upCh=null,hostTimer=0;const states=new Map(),gone=new Map();
+    function becomeHost(){if(isHost)return;isHost=true;hostId=myId;hostSeen=Date.now();states.clear();for(const [id,v] of others)states.set(id,{d:v.d,t:v.t-8000});if(mine)states.set(myId,{d:mine,t:Date.now()});
+      upCh=s.channel(roomName+'-up',{config:{broadcast:{self:false}}});upCh.on('broadcast',{event:'u'},({payload})=>{if(!payload||typeof payload.id!=='string')return;const id=payload.id.slice(0,64);if(payload.bye){states.delete(id);gone.set(id,Date.now());return}if(!payload.d||typeof payload.d!=='object')return;states.set(id,{d:payload.d,t:Date.now()});gone.delete(id)});upCh.subscribe();
+      const tick=()=>{if(!isHost)return;const now=Date.now(),out={};for(const [id,v] of states){if(now-v.t>20000){states.delete(id);continue}out[id]=v.d}if(mine)out[myId]=mine;
+        const g=[];for(const [id,t] of gone){if(now-t>8000)gone.delete(id);else g.push(id)}if(joined)down.send({type:'broadcast',event:'b',payload:{h:myId,s:out,g}}).catch(()=>{});
+        const lf=[];for(const [id] of others)if(!(id in out)){others.delete(id);lf.push(id)}for(const id in out)if(id!==myId)others.set(id,{d:out[id],t:now});emit(lf);hostTimer=setTimeout(tick,states.size>15?850:650)};
+      tick()}
+    function stepDown(){if(!isHost)return;isHost=false;clearTimeout(hostTimer);try{s.removeChannel(upCh)}catch(e){}upCh=null;upSend=null}
+    // elect: if no host bundle for a while, the smallest-id candidate takes over
+    setInterval(()=>{const now=Date.now();
+      if(!isHost&&joined&&now-hostSeen>(hostSeen?3500:2500+((parseInt(myId.slice(0,4),16)||0)%1500))){let smallest=myId;for(const [id,v] of others)if(now-v.t<20000&&id<smallest)smallest=id;if(smallest===myId||now-hostSeen>9000)becomeHost()}
+      const gone=[];for(const [id,v] of others)if(now-v.t>15000){others.delete(id);gone.push(id)}if(gone.length)emit(gone);
+      if(mine&&now-lastUp>4000)sendUp()},700);
+    addEventListener('pagehide',()=>{try{if(isHost&&joined){down.send({type:'broadcast',event:'b',payload:{h:myId,s:{},g:[myId]}}).catch(()=>{})}if(!isHost){if(!upSend)upSend=s.channel(roomName+'-up',{config:{broadcast:{self:false}}});(upSend.httpSend?upSend.httpSend('u',{id:myId,bye:1}):upSend.send({type:'broadcast',event:'u',payload:{id:myId,bye:1}})).catch(()=>{})}stepDown();s.removeChannel(down)}catch(e){}});
+    document.addEventListener('visibilitychange',()=>{if(document.hidden&&isHost)stepDown()});
     return {
-      presence(o){mine=o||{};const wait=160-(Date.now()-lastSend);if(wait<=0)send();else if(!pending)pending=setTimeout(send,wait);return Promise.resolve()},
+      presence(o){mine=o||{};if(isHost){states.set(myId,{d:mine,t:Date.now()});return Promise.resolve()}const gap=1000-(Date.now()-lastUp);if(gap<=0)sendUp();else if(!pend)pend=setTimeout(sendUp,gap);return Promise.resolve()},
       onPeers(fn,onErr){cbs.push(fn);if(onErr)errs.push(onErr);setTimeout(()=>emit(),0);return ()=>{cbs=cbs.filter(f=>f!==fn)}}
     }}
 
@@ -1124,7 +1151,7 @@ function upsertPeer(p){const pr=clean(p.presence);let pe=peers.get(p.peer);
  if(!pr){if(pe){disposeAvatar(pe.av);peers.delete(p.peer)}return}
  if(pe&&(pe.pr.n!==pr.n||lookArr(pe.pr.lk).join()!==lookArr(pr.lk).join())){disposeAvatar(pe.av);pe.av=makeAvatar(pr.lk,pr.n);pe.av.g.position.set(pr.x,pr.y,pr.z)}
  if(!pe){pe={id:p.peer,av:makeAvatar(pr.lk,pr.n),pr,cx:pr.x,cy:pr.y,cz:pr.z,cr:pr.r,spd:0};pe.av.g.position.set(pr.x,pr.y,pr.z);peers.set(p.peer,pe);if(entered)toast(pr.n+'님이 마을에 왔어요');return}
- const old=pe.pr;pe.pr=pr;
+ const old=pe.pr;pe.pr=pr;{const now=performance.now(),dA=(now-(pe.rt||now))/1000;if(!pr.s&&!old.s&&dA>.05&&dA<3){let vx=(pr.x-old.x)/dA,vz=(pr.z-old.z)/dA;const sp=Math.hypot(vx,vz);if(sp>9){vx*=9/sp;vz*=9/sp}pe.vx=vx;pe.vz=vz;pe.gapA=dA}else{pe.vx=0;pe.vz=0}pe.rt=now}
  if(pr.fw!==old.fw&&pr.fs)fireShow(pr.fs,pr.ft);
  if(pr.e!==old.e&&pr.e)hearts(pe.av.g.position);
  if(pr.gm&&myPeer&&pr.gm.o===myPeer&&(!game||game.id!==pr.gm.id)){const my=me.mode==='sit'&&me.seat.type==='game'?gTab(me.seat.id):null,th=gTab(pr.s);if(my&&th&&my.t===th.t){game={id:pr.gm.id,g:pr.gm.g,host:false,ai:false,opId:pe.id,opName:pr.n,seed:pr.gm.sd,aiMv:[]};me.gm={id:pr.gm.id,g:pr.gm.g,h:pe.id,o:pe.id,mv:[],sd:pr.gm.sd};dvSel=-1;openGame();toast(pr.n+'님과 '+GAMES[pr.gm.g]+' 시작!')}}
@@ -1145,7 +1172,7 @@ function upsertPeer(p){const pr=clean(p.presence);let pe=peers.get(p.peer);
  if(myPeer&&me.cp===pe.id&&old.cp===myPeer&&pr.cp!==myPeer&&pr.cq!==myPeer){setCouple('');toast(pr.n+'님이 단짝을 해제했어요')}
 }
 function removePeer(id){const pe=peers.get(id);if(pe){disposeAvatar(pe.av);peers.delete(id);if(me.hold===id)me.hold=null;if(entered)toast(pe.pr.n+'님이 마을을 떠났어요')}}
-const BUILD='12/02 13:20';
+const BUILD='12/02 14:00';
 function setNet(){const n=peers.size,vs=window.__vstate;$('net').classList.toggle('on',!!room&&(!vs||vs==='online'));$('netTxt').textContent=!room?(vs==='no-config'?'혼자 모드 · 연결 설정 없음':'혼자 산책 중 · 초대 방법'):(vs&&vs!=='online')?(vs==='connecting'?'친구 서버에 연결 중…':'연결이 안 돼요 · 눌러서 확인'):n?('나 포함 '+(n+1)+'명이 함께 있어요'):'친구를 기다리는 중 · 초대 방법'}
 setInterval(()=>{if(window.__vstate!==undefined)setNet()},2000);
 (async()=>{try{if(window.claude&&claude.use)room=await claude.use('room')}catch(e){room=null}
@@ -1561,6 +1588,8 @@ const aim={on:false,yaw:0,el:.38,pw:.45};const AIM_EL=.38,aimV=()=>4+aim.pw*20;
 function aimSolve(pe){const tx=pe.cx-me.x,tz=pe.cz-me.z,d=Math.max(.6,Math.hypot(tx,tz)-.3),dy=pe.cy+1.15-(me.y+1.7);aim.yaw=Math.atan2(tx,tz);let el=AIM_EL;if(d<3.2)el=.05;const c=Math.cos(el),den=2*c*c*(d*Math.tan(el)-dy);let v=den>0?Math.sqrt(12*d*d/den):8;aim.el=el;aim.pw=clamp((v-4)/20,0,1);const r=$('aimR');if(r)r.value=Math.round(aim.pw*100)}
 function aimTargets(){const box=$('aimTg');box.innerHTML='';const list=[...peers.values()].filter(pe=>pe.av&&Math.hypot(pe.cx-me.x,pe.cz-me.z)<28).sort((a,b)=>Math.hypot(a.cx-me.x,a.cz-me.z)-Math.hypot(b.cx-me.x,b.cz-me.z)).slice(0,6);for(const pe of list){const b=document.createElement('button');b.textContent='🎯 '+pe.pr.n;b.addEventListener('click',()=>{aim.tg=pe.id;aimSolve(pe);box.querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b))});box.appendChild(b)}}
 const aimDots=(()=>{const n=36;const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(new Float32Array(n*3),3));const pts=new THREE.Points(g,new THREE.PointsMaterial({size:.26,color:0xbfe6ff,map:glowTex,transparent:true,depthWrite:false,blending:THREE.AdditiveBlending}));pts.visible=false;pts.frustumCulled=false;scene.add(pts);return {n,g,pts}})();
+function quickThrow(){if(!entered||me.mode!=='walk'||sbCool>0)return;releaseHold();me.dance=false;ensureAudio();let best=null,bd=18;for(const pe of peers.values()){if(!pe.av||!pe.av.g.visible)continue;const d=Math.hypot(pe.cx-me.x,pe.cz-me.z);if(d>.7&&d<bd){bd=d;best=pe}}
+ aim.on=true;if(best){aimSolve(best);floatText(me.av,'받아라~ '+best.pr.n+'!')}else{aim.yaw=me.rot+rand(-.35,.35);aim.el=AIM_EL;aim.pw=rand(.25,.6)}aimThrow()}
 function aimStart(){if(!entered||me.mode!=='walk'||sbCool>0)return;releaseHold();me.dance=false;ensureAudio();let yaw=me.rot,best=null,bs=.7;for(const pe of peers.values()){const dx=pe.cx-me.x,dz=pe.cz-me.z,d=Math.hypot(dx,dz);if(d<1||d>26)continue;const a=Math.abs(angLerp(0,Math.atan2(dx,dz)-yaw,1));if(a<bs){bs=a;best=pe}}document.body.classList.add('aiming');aim.snap=.8;cam.pitch=Math.max(cam.pitch,.45);aim.on=true;aim.tg=null;aim.yaw=yaw;aim.el=AIM_EL;aim.pw=.45;$('aimR').value=45;aimTargets();if(best){aim.tg=best.id;aimSolve(best);const bs2=[...$('aimTg').children].find(x=>x.textContent==='🎯 '+best.pr.n);if(bs2)bs2.classList.add('on')}
  aimDots.pts.visible=true;$('aimBar').hidden=false;$('bSnow').setAttribute('aria-pressed','true');toast(isTouch?'화면을 끌어 옆·뒤를 둘러보고, 던질 곳(친구)을 톡! 누르면 조준돼요':'드래그·방향키로 360° 조준, 위아래로 거리 조절, Q/Space로 던지기!',3200)}
 function aimAtScreen(cx,cy){const r=cv.getBoundingClientRect();const v=new THREE.Vector3(((cx-r.left)/r.width)*2-1,-((cy-r.top)/r.height)*2+1,.5).unproject(camera).sub(camera.position).normalize();
@@ -1608,7 +1637,7 @@ const keys=new Set();let jv={x:0,y:0};
 const uiBusy=()=>!sheet.hidden||!$('photo').hidden||!$('chatBar').hidden;
 addEventListener('keydown',e=>{const tg=e.target.tagName;if(tg==='INPUT'||tg==='TEXTAREA'){if(e.key==='Escape'){closeChat();closeSheet()}return}keys.add(e.code);if(!entered||selfie.on)return;
  if(e.key==='Escape'){closeSheet();return}if(uiBusy())return;
- if(aim.on&&(e.code==='Space'||e.code==='KeyE'||e.code==='Enter')){e.preventDefault();aimThrow();return}if(aim.on&&e.code==='Escape'){aimCancel();return}if(e.code==='KeyE'||e.code==='Space'){e.preventDefault();doAct()}else if(e.code==='KeyP')takeSelfie();else if(e.code==='KeyQ')aim.on?aimThrow():aimStart();else if(e.code==='KeyR')toggleDance();else if(e.code==='KeyH')sendHeart();else if(e.code==='KeyG')wave();else if(e.code==='Enter'){e.preventDefault();openChat()}
+ if(aim.on&&(e.code==='Space'||e.code==='KeyE'||e.code==='Enter')){e.preventDefault();aimThrow();return}if(aim.on&&e.code==='Escape'){aimCancel();return}if(e.code==='KeyE'||e.code==='Space'){e.preventDefault();doAct()}else if(e.code==='KeyP')takeSelfie();else if(e.code==='KeyQ')quickThrow();else if(e.code==='KeyR')toggleDance();else if(e.code==='KeyH')sendHeart();else if(e.code==='KeyG')wave();else if(e.code==='Enter'){e.preventDefault();openChat()}
  else if(/^Digit[1-7]$/.test(e.code)){const b=$('bar').querySelectorAll('button')[+e.code.slice(5)-1];if(b&&!$('bar').hidden)b.click()}if(e.code.startsWith('Arrow'))e.preventDefault()});
 addEventListener('keyup',e=>keys.delete(e.code));addEventListener('blur',()=>keys.clear());
 let fwLook=false;let lookEdit=false,lookYaw=0,lookDrag=false;
@@ -1800,7 +1829,7 @@ function toggleDance(){if(!entered)return;if(me.mode==='pair'){endPair('춤을 �
  if(me.mode!=='walk'){toast('서 있을 때 춤출 수 있어요');return}me.dance=!me.dance;$('bDance').setAttribute('aria-pressed',me.dance?'true':'false');
  if(me.dance){ensureAudio();if(bgmOn)bgmStart();const pe=me.hold&&peers.get(me.hold);toast(pe?pe.pr.n+'님과 손잡고 춤춰요!':'신나게 춤춰요! 친구 손을 잡고 추면 같이 춰요')}}
 function wave(){if(me.av){doAnim('wave');bell(988,0,.04)}}
-$('bHeart').addEventListener('click',sendHeart);$('bSelfie').addEventListener('click',photoMenu);$('bSnow').addEventListener('click',()=>aim.on?aimThrow():aimStart());$('aimGo').addEventListener('click',aimThrow);$('aimR').addEventListener('input',e=>{aim.pw=e.target.value/100;aim.el=AIM_EL});$('aimL').addEventListener('click',()=>{aim.yaw+=Math.PI/6});$('aimRt').addEventListener('click',()=>{aim.yaw-=Math.PI/6});$('aimB').addEventListener('click',()=>{aim.yaw=cam.yaw+Math.PI;aim.tg=null;floatText(me.av,'이쪽으로!')});$('aimNo').addEventListener('click',aimCancel);$('bDance').addEventListener('click',toggleDance);$('bWave').addEventListener('click',wave);
+$('bHeart').addEventListener('click',sendHeart);$('bSelfie').addEventListener('click',photoMenu);$('bSnow').addEventListener('click',()=>quickThrow());$('aimGo').addEventListener('click',aimThrow);$('aimR').addEventListener('input',e=>{aim.pw=e.target.value/100;aim.el=AIM_EL});$('aimL').addEventListener('click',()=>{aim.yaw+=Math.PI/6});$('aimRt').addEventListener('click',()=>{aim.yaw-=Math.PI/6});$('aimB').addEventListener('click',()=>{aim.yaw=cam.yaw+Math.PI;aim.tg=null;floatText(me.av,'이쪽으로!')});$('aimNo').addEventListener('click',aimCancel);$('bDance').addEventListener('click',toggleDance);$('bWave').addEventListener('click',wave);
 function openChat(){$('chatBar').hidden=false;$('chatIn').value='';setTimeout(()=>$('chatIn').focus(),50)}
 function closeChat(){$('chatBar').hidden=true;$('chatIn').blur()}
 $('bChat').addEventListener('click',()=>$('chatBar').hidden?openChat():closeChat());
@@ -1945,8 +1974,8 @@ function loop(){requestAnimationFrame(loop);const dt=Math.min(clock.getDelta(),.
  // holding flags
  let heldBy=false;for(const pe of peers.values())if(myPeer&&pe.pr.h===myPeer)heldBy=true;
  if(me.av){const hide=me.mode==='sit'&&me.seat.type==='star'&&false;me.av.g.position.set(me.x,me.y,me.z);me.av.g.rotation.y=me.rot;poseAvatar(me.av,me.pose,{aim:aim.on,sf:(selfie.on&&shot.mode!=='cabinwin')||posing>Date.now(),hold:me.hold?1:heldBy?-1:0,ms:me.mode==='sit'&&me.seat.type==='fire'?me.ms:0,sk:me.skt,cp:!!(me.cp&&isCouple(me.cp))},me.spd,dt);updateDishes();updateSpuds();updateDogs(dt);for(const st of(window.__jjSteam||[]))st.material.opacity=.1+.08*Math.sin(Date.now()/400)}
- for(const pe of peers.values()){const k=1-Math.exp(-10*dt),pr=pe.pr;const far=Math.hypot(pr.x-pe.cx,pr.z-pe.cz)>10;const ox=pe.cx,oz=pe.cz;
-  pe.cx=far?pr.x:lerp(pe.cx,pr.x,k);pe.cz=far?pr.z:lerp(pe.cz,pr.z,k);pe.cy=far?pr.y:lerp(pe.cy,pr.y,k);pe.cr=angLerp(pe.cr,pr.r,k);
+ for(const pe of peers.values()){const k=1-Math.exp(-6*dt),pr=pe.pr;const el=pe.vx||pe.vz?Math.min((performance.now()-(pe.rt||0))/1000,(pe.gapA||.3)*1.15,1.6):0,tx=pr.x+(pe.vx||0)*el,tz=pr.z+(pe.vz||0)*el;const far=Math.hypot(pr.x-pe.cx,pr.z-pe.cz)>10;const ox=pe.cx,oz=pe.cz;
+  pe.cx=far?pr.x:lerp(pe.cx,tx,k);pe.cz=far?pr.z:lerp(pe.cz,tz,k);pe.cy=far?pr.y:lerp(pe.cy,pr.y,k);pe.cr=angLerp(pe.cr,pr.r,k);
   if(pr.s==='gg'){const i=ggL.indexOf(pe.id);if(i>=0){const q=ggPos(i,ggL.length);pe.cx=q.x;pe.cz=q.z;pe.cy=q.y;pe.cr=q.face}}
   else if(pr.s==='pair'&&pr.ps){const q=pairPos(pr.ps);pe.cx=q.x;pe.cz=q.z;pe.cy=groundY(q.x,q.z);pe.cr=q.face}
   else if(pr.s==='folk'){const i=folkL.indexOf(pe.id);if(i>=0){const fp=folkPos(i,folkL.length);pe.cx=fp.x;pe.cz=fp.z;pe.cy=0;pe.cr=fp.face}}
