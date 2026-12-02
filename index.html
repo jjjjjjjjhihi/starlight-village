@@ -99,6 +99,7 @@ label.f{display:block;font-size:14px;color:#c9d3f2;margin-bottom:6px}
 #chatBar{position:fixed;left:0;right:0;bottom:0;z-index:28;display:flex;gap:8px;padding:10px var(--sr) calc(10px + env(safe-area-inset-bottom)) var(--sl)}
 #chatIn{flex:1}
 #chatBar button{height:50px;border-radius:14px;padding:0 18px;font:17px Jua,sans-serif;background:var(--gold);color:#2a1a08}
+#invite{position:fixed;left:50%;top:calc(var(--st) + 10px);transform:translateX(-50%);z-index:60;width:min(92vw,420px);border-radius:20px;padding:14px 16px;pointer-events:auto;box-shadow:0 10px 30px rgba(0,0,0,.45);background:rgba(40,22,52,.92);border:1.5px solid rgba(255,170,200,.6)}#invite[hidden]{display:none}#invTxt{font:17px Jua,sans-serif;color:#fff;text-align:center;margin-bottom:10px;line-height:1.35}#invite .ib{display:flex;gap:10px}#invite button{flex:1;min-height:48px;border-radius:14px;font:16px Jua,sans-serif;border:0}#invYes{background:#ff8fb8;color:#3a0a20}#invNo{background:rgba(255,255,255,.14);color:#fff}
 #toasts{position:fixed;left:50%;top:calc(var(--st) + 62px);transform:translateX(-50%);display:flex;flex-direction:column;gap:6px;align-items:center;z-index:25;pointer-events:none;width:min(92vw,520px)}
 @media(max-width:760px) and (min-height:521px){#toasts{left:calc(var(--sl) + 4px);transform:none;top:calc(var(--st) + 120px);width:calc(100vw - 150px);align-items:flex-start}}
 body.aiming #rail,body.aiming #bSky,body.aiming #act{display:none!important}
@@ -194,6 +195,7 @@ body.shoot #hud,body.shoot #calm,body.shoot #log{opacity:0;pointer-events:none}
 </div>
 <form id="chatBar" class="glass" hidden><input id="chatIn" class="inp" maxlength="40" placeholder="말풍선으로 보낼 말 (40자)" autocomplete="off" enterkeyhint="send"><button type="submit">보내기</button></form>
 <div id="toasts" aria-live="polite"></div>
+<div id="invite" class="glass" hidden role="alertdialog" aria-live="assertive"><div id="invTxt"></div><div class="ib"><button id="invNo">다음에</button><button id="invYes">같이 타기 🙌</button></div></div>
 <div id="calm"></div>
 <div id="splat"></div>
 <div id="cd" hidden></div>
@@ -1136,7 +1138,8 @@ function upsertPeer(p){const pr=clean(p.presence);let pe=peers.get(p.peer);
  if(myPeer&&pr.h===myPeer&&old.h!==myPeer)toast(pr.n+'님이 손을 잡았어요. 춤 버튼을 누르면 둘이 빙글빙글!');
  if(pr.ps&&myPeer&&pr.ps.w===myPeer&&pr.ps.r===0&&(!old.ps||old.ps.t!==pr.ps.t)&&(me.mode==='walk'||me.mode==='pair'))startPair(pe.id,{w:pe.id,c:pr.ps.c,t:pr.ps.t,r:1});
  if(pr.p==='d'&&old.p!=='d'&&me.hold===pe.id)toast(pr.n+'님이 춤을 춰요! 춤 버튼으로 같이 춰요');
- if(myPeer&&pr.ri&&pr.ri.to===myPeer&&(!old.ri||old.ri.t!==pr.ri.t)){pe.riSeen=performance.now();const mutual=me.ri&&me.ri.to===pe.id&&me.ri.k===pr.ri.k;if(mutual){if(myPeer>pe.id)acceptRide(pe.id)}else if(me.mode==='walk'||me.mode==='sit')rideAsk(pe,old.h===myPeer||pr.h===myPeer)}
+ if(me.ri&&me.ri.to===pe.id&&pr.s&&pr.s!==old.s&&(me.seat||me.mode==='boat'||me.mode==='rboat')){me.ri=null;toast('🙌 '+pr.n+'님이 같이 탔어요!',2600);if(me.av)hearts(me.av.g.position)}
+ if(myPeer&&pr.ri&&pr.ri.to===myPeer&&(!old.ri||old.ri.t!==pr.ri.t)){pe.riSeen=performance.now();const mutual=me.ri&&me.ri.to===pe.id&&me.ri.k===pr.ri.k;if(mutual){if(myPeer>pe.id)acceptRide(pe.id)}else rideAsk(pe,old.h===myPeer||pr.h===myPeer)}
  if(myPeer&&pr.cq===myPeer&&old.cq!==myPeer&&me.cp!==pe.id)coupleAsk(pe.id);
  if(myPeer&&pr.cp===myPeer&&me.cq===pe.id){me.cq='';setCouple(pe.id);toast('💕 '+pr.n+'님과 단짝이 되었어요!',3600);if(me.av){hearts(me.av.g.position);photoBursts(me.x,me.z,me.y+8)}}
  if(myPeer&&me.cp===pe.id&&old.cp===myPeer&&pr.cp!==myPeer&&pr.cq!==myPeer){setCouple('');toast(pr.n+'님이 단짝을 해제했어요')}
@@ -1694,10 +1697,11 @@ function rideInvite(k,d,to){if(!to)return;const pe=peers.get(to);if(!pe)return;m
 function autoInvite(k,d){const h=lastHold&&Date.now()-lastHold.t<2500?lastHold.id:null;if(h)rideInvite(k,d,h)}
 const RIDE_NAME={fw:'관람차',boat:'호수 나룻배',rb:'강 뱃놀이 배',car:'회전목마 마차'};
 function friendOpts(o,fn){for(const pe of rideNear())o.appendChild(optBtn('👫 '+pe.pr.n+'님과 같이 타기','내가 먼저 타고, 같은 칸·배로 초대해요',()=>{closeSheet();fn(pe.id)}))}
-function rideAsk(pe,held){const ri=pe.pr.ri;ensureAudio();bell(1568,0,.05);const go=()=>acceptRide(pe.id);
+let invPeer=null,invTimer=0;function hideInvite(){$('invite').hidden=true;invPeer=null;clearTimeout(invTimer)}
+function rideAsk(pe,held){const ri=pe.pr.ri;ensureAudio();bell(1568,0,.05);bell(2093,.12,.05);const go=()=>acceptRide(pe.id);
  if(held||(lastHold&&lastHold.id===pe.id&&Date.now()-lastHold.t<4000)){go();return}
- if(!sheet.hidden){toast('💌 '+pe.pr.n+'님이 '+RIDE_NAME[ri.k]+' 같이 타재요! 잠시 후 다시 알려줄게요',3000);setTimeout(()=>{const p2=peers.get(pe.id);if(p2&&p2.pr.ri&&p2.pr.ri.t===ri.t&&sheet.hidden&&(me.mode==='walk'||me.mode==='sit'))rideAsk(p2)},3500);return}
- openSheet('💌 같이 타요!',pe.pr.n+'님이 '+RIDE_NAME[ri.k]+'에 같이 타자고 해요.',(p)=>{const r=document.createElement('div');r.className='row2';r.append(btn('다음에','ghost',closeSheet),btn('같이 타기 🙌','prim',()=>{closeSheet();go()}));p.appendChild(r)})}
+ invPeer=pe.id;$('invTxt').textContent='💌 '+pe.pr.n+'님이 '+RIDE_NAME[ri.k]+'에 같이 타재요!';$('invite').hidden=false;clearTimeout(invTimer);invTimer=setTimeout(hideInvite,60000)}
+$('invYes').addEventListener('click',()=>{const id=invPeer;hideInvite();if(id)acceptRide(id)});$('invNo').addEventListener('click',hideInvite);
 function acceptRide(id){const pe=peers.get(id);if(!pe||!pe.pr.ri)return;const ri=pe.pr.ri;if(pe.riSeen&&performance.now()-pe.riSeen>90000){toast('초대가 지났어요');return}me.ri=null;if(me.mode!=='walk')standUp();
  if(ri.k==='fw'){const i=ri.d[0]|0,sd=1-(ri.d[1]|0);if(occupied('fw'+i+sd)){toast('자리가 없어요');return}rideFerris(i,sd)}
  else if(ri.k==='car'){const sl=ri.d[0]|0,ln=1-(ri.d[1]|0);if(occupied('cr'+sl+ln)){toast('자리가 없어요');return}boardCar(sl,ln)}
